@@ -1,46 +1,197 @@
-Verify that the new TestNG lifecycle adapter is
-automatically activated in every supported TestNG execution.
+# URL Collector — Technical Requirements
 
-1. Inspect how the lifecycle adapter is registered.
-2. Verify automatic discovery without explicit
-   @Listeners annotations or testng.xml registration.
-3. Create an integration test simulating a real
-   external consumer project.
-4. Verify configuration availability in:
-   - @BeforeSuite
-   - @BeforeTest
-   - @BeforeClass
-   - @BeforeMethod
-   - @Test
-5. Verify correct SUITE, TEST, CLASS and INVOCATION
-   configuration resolution.
-6. Verify parallel execution, retries and cleanup.
-7. Verify BaseSuite does not duplicate configuration
-   loading when the adapter is active.
-8. Verify the adapter is initialized exactly once
-   per TestNG execution.
-9. Verify existing BaseSuite subclasses continue
-   working without changes.
+Revision 2
 
-Do not modify production code yet.
+## 1. Objective
 
-Run the integration tests and full Maven reactor.
+Implement a URL Collector for automated browser tests. Its primary purpose is to discover network dependencies for URL whitelisting. A secondary purpose is debugging which navigation caused which resources to load.
 
-Report whether configuration loading can be
-completely removed from BaseSuite without
-breaking existing consumers.
+## 2. Architecture
 
+- Support Selenium and Playwright through separate browser-specific adapters and a shared collection core.
+- Share data models, URL processing, reporting, aggregation and configuration logic.
+- Reuse existing framework lifecycle, configuration, logging and serialization mechanisms.
+- Collect network events passively; do not intercept or modify browser traffic.
+- Document browser-specific capabilities and limitations. Do not silently claim complete coverage when an event API is unavailable.
 
+## 3. Network collection and navigation association
 
+- Register network listeners before the first browser navigation.
+- Capture observable HTTP and HTTPS requests: documents, scripts, stylesheets, images, fonts, XHR/fetch, API calls, iframe resources, redirects and background requests.
+- Include failed and blocked requests whenever observable, even if no HTTP response is received.
+- Create a new navigation context for every explicit Selenium `get()` or `navigate().to()` and Playwright `navigate()` call, including repeated navigation to the same URL.
+- Associate requests with the active explicit navigation in the relevant browser page/window at request start. Preserve that association when response or failure events arrive later.
+- Keep redirects within the initiating navigation context and capture observable redirect destinations.
+- Requests without an identifiable navigation context must still be reported.
+- The association is a best-effort debugging aid, not an exact dependency tree. Track contexts per browser/page where supported.
 
+## 4. Test lifecycle and concurrency
 
+- Maintain isolated state for each test invocation, including parameterized tests and retries.
+- Support parallel execution, multiple browsers and multiple tabs without mixing data between tests.
+- Bind collection state explicitly to a unique test invocation and browser session/context, and track page/window identity where available. Asynchronous callbacks must retain the owning collection context; never resolve ownership solely from the callback thread or ThreadLocal.
+- Correlate request, response and failure events using browser-provided request identifiers scoped to their session/context. Handle redirect hops and late events without reassigning them to another invocation. Protect shared state against concurrent updates and finalize an immutable snapshot.
+- Finalize collection and generate an individual report for every invocation that reaches the collection lifecycle, including failed tests.
+- Coordinate listener cleanup and report generation with browser teardown. Mark requests still outstanding at collection end without waiting indefinitely.
+- Remove listeners and release state after completion. Reject late events after finalization; record known dropped events or cleanup failures as collection issues.
+- Keep test outcome independent of collection outcome. A failed collector must not convert a passing test into a failed test.
 
+## 5. Report location and filenames
 
+```text
+test-output/
+  url-collector/
+    individual/
+      loginTest_20261215_094512_123.json
+      searchTest_20261215_094515_456.json
+    aggregated-report.json
+```
 
+- Create directories automatically under the configured test output directory.
+- Individual filenames must use `{sanitizedTestName}_{yyyyMMdd_HHmmss_SSS}.json`.
+- Add a unique suffix on collision; never overwrite a different invocation's report.
+- Assign a unique test execution identifier and a run identifier to distinguish reports from previous executions.
 
+## 6. Individual JSON report
 
+Include test name, invocation ID, run ID, timestamp, test status, navigation contexts and unassociated requests. For every resource include its sanitized full URL and host. Include method, resource type, HTTP status and failure information when available. Distinguish HTTP error responses from network failures and requests with unknown or pending outcomes.
 
+### Collection status
 
+Every individual report must include `collectionStatus` and `collectionIssues` (an empty array when no issues are known).
 
+- `COMPLETE`: supported collection started and finalized normally with no known collection gaps. This does not guarantee that every application dependency was observed.
+- `PARTIAL`: some data was collected, but known limitations, dropped events, unfinished processing or other collection issues reduced coverage.
+- `FAILED`: collection could not initialize or produce usable collected data because of an error.
+- `UNSUPPORTED`: no supported network event API is available for the selected browser/session.
 
+Where possible, generate a diagnostic report even if collection fails or is unsupported. A report writing failure must be logged and reflected in the aggregate when detectable. An empty successful collection must be distinguishable from a failed or unsupported collection.
+
+### Request outcome and failure classification
+
+- Use `RESPONSE_RECEIVED`, `NETWORK_FAILURE`, `PENDING` or `UNKNOWN` as request outcomes. An HTTP 4xx or 5xx response is still a received response; preserve the HTTP status and classify it as `HTTP_ERROR`.
+- For network failures, use `DNS_FAILURE`, `TLS_FAILURE`, `TIMEOUT`, `CONNECTION_FAILURE`, `BLOCKED`, `CANCELLED` or `UNKNOWN` when the underlying API supports that classification.
+- Preserve a sanitized browser error description when available; do not infer a specific failure type without evidence. Leave the HTTP status null when no response is available. Do not assume that any particular error proves a missing whitelist entry.
+
+```json
+{
+  "testName": "loginTest",
+  "executionId": "loginTest_20261215_094512_123",
+  "runId": "run-001",
+  "timestamp": "2026-12-15T09:45:12.123+02:00",
+  "testStatus": "PASSED",
+  "collectionStatus": "COMPLETE",
+  "collectionIssues": [],
+  "navigations": [
+    {
+      "navigationId": 1,
+      "browserTechnology": "PLAYWRIGHT",
+      "url": "https://www.example.com",
+      "resources": [
+        {
+          "url": "https://www.example.com",
+          "host": "www.example.com",
+          "statusCode": 200,
+          "outcome": "RESPONSE_RECEIVED"
+        },
+        {
+          "url": "https://cdn.example.com/main.js",
+          "host": "cdn.example.com",
+          "method": "GET",
+          "statusCode": 200,
+          "outcome": "RESPONSE_RECEIVED"
+        },
+        {
+          "url": "https://api.example.com/users",
+          "host": "api.example.com",
+          "statusCode": null,
+          "outcome": "NETWORK_FAILURE",
+          "failureType": "DNS_FAILURE",
+          "failureMessage": "Name resolution failed"
+        }
+      ]
+    }
+  ],
+  "unassociatedResources": []
+}
+```
+
+## 7. Aggregate JSON report
+
+- Generate one aggregate after all test invocations and individual reports for the current run have finished.
+- Build the aggregate from the individual JSON files, not exclusively from in-memory state.
+- Include navigation URLs, redirect destinations, associated and unassociated resources, and failed requests.
+- Deduplicate hosts and sanitized full URLs independently. Group unique URLs by host and preserve ports in full URLs.
+- Preserve originating test names, execution identifiers, observed outcomes, HTTP status codes and failure types when available.
+- Include counts of each individual collection status and report missing or malformed reports when detectable by comparing against the expected invocation identifiers. Mark aggregate coverage as incomplete if any expected report is missing, unreadable or not COMPLETE. Do not present the aggregate as an exhaustive whitelist.
+- Normalize hostname casing; do not change case-sensitive paths or merge distinct URLs indiscriminately.
+- Produce deterministic ordering. Exclude stale reports from previous runs by default.
+- Support standalone aggregation of explicitly selected existing individual reports without rerunning tests.
+- Report unreadable or malformed input files and indicate if the aggregate is incomplete.
+
+```json
+{
+  "summary": {
+    "totalTestInvocations": 1,
+    "collectionStatusCounts": {"COMPLETE": 1, "PARTIAL": 0, "FAILED": 0, "UNSUPPORTED": 0},
+    "incomplete": false,
+    "uniqueHosts": 3,
+    "uniqueUrls": 3
+  },
+  "hosts": [
+    {
+      "host": "api.example.com",
+      "urls": [
+        {
+          "url": "https://api.example.com/users",
+          "tests": ["loginTest"],
+          "executionIds": ["loginTest_20261215_094512_123"],
+          "outcomes": ["NETWORK_FAILURE"],
+          "failureTypes": ["DNS_FAILURE"]
+        }
+      ]
+    },
+    {
+      "host": "cdn.example.com",
+      "urls": [
+        {
+          "url": "https://cdn.example.com/main.js",
+          "tests": ["loginTest"],
+          "executionIds": ["loginTest_20261215_094512_123"],
+          "outcomes": ["RESPONSE_RECEIVED"]
+        }
+      ]
+    },
+    {
+      "host": "www.example.com",
+      "urls": [
+        {
+          "url": "https://www.example.com",
+          "tests": ["loginTest"],
+          "executionIds": ["loginTest_20261215_094512_123"],
+          "outcomes": ["RESPONSE_RECEIVED"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+## 8. Configuration, security and reliability
+
+- Provide settings to enable/disable collection, enable/disable automatic aggregation and configure the output location. Recommend disabled by default for backward compatibility; confirm with the framework owner.
+- When collection is disabled, do not register listeners or generate collection reports.
+- Do not capture request/response bodies, cookies or authorization headers.
+- Strip URL credentials and fragments; redact query parameter values by default and mask sensitive path segments (e.g. tokens, customer identifiers) using configurable rules. Preserve host, port and non-sensitive paths. Full URLs in reports mean sanitized URLs, not raw URLs.
+- Apply sanitization at ingestion before retaining report data, writing JSON or logging URLs and error messages. Apply the same sanitization rules to both adapters and standalone aggregation of existing reports. Never log raw sensitive URLs even on parsing errors. If a URL cannot be safely sanitized, retain only safely extractable host information and flag the omission. Document that distinct raw URLs may collapse to the same sanitized URL.
+- Collector/reporting failures must not change test outcomes; log failures and flag incomplete collection.
+- Reuse existing dependencies and preserve backward compatibility.
+
+## 9. Acceptance criteria
+
+Automated tests must cover both browser adapters, explicit navigations, redirects, late asynchronous responses, failed requests, multiple tabs, parallel tests, parameterized tests, retries, unique filenames, individual JSON generation, host/URL deduplication, standalone aggregation, stale-report exclusion, sanitization (including query values, sensitive paths and error messages), disabled behavior, unsupported browser sessions, collection status transitions, missing reports, HTTP versus network failure classification, and late callbacks from a completed invocation.
+
+## 10. Instructions for implementation
+
+First analyze the existing codebase and identify supported network event APIs, browser and test lifecycle integration points, reusable components, concurrency risks and compatibility limitations. Propose a package structure, responsibilities, configuration defaults and implementation/test plan for review. Do not start changing code until the approach has been approved. Avoid unrelated refactoring and unnecessary dependencies.
 
