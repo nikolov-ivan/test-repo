@@ -1,197 +1,271 @@
-# URL Collector — Technical Requirements
+# Configuration Engine – Remaining Implementation Tasks
 
-Revision 2
+## General implementation rules
 
-## 1. Objective
+- Analyze the existing implementation before making changes.
+- Preserve the current configuration architecture and lifecycle hierarchy.
+- Maintain Java 17 and existing TestNG compatibility.
+- Do not introduce a second configuration mechanism.
+- Preserve backward compatibility wherever it does not violate configuration isolation or correctness.
+- Add unit and integration tests for every implemented change.
+- Complete and validate each task independently before proceeding to the next one.
+- Document any architectural decisions or breaking changes.
+- Reuse existing components wherever possible.
 
-Implement a URL Collector for automated browser tests. Its primary purpose is to discover network dependencies for URL whitelisting. A secondary purpose is debugging which navigation caused which resources to load.
+## Task 1 – Implement Configuration Fallback
 
-## 2. Architecture
+**Priority: Critical**
 
-- Support Selenium and Playwright through separate browser-specific adapters and a shared collection core.
-- Share data models, URL processing, reporting, aggregation and configuration logic.
-- Reuse existing framework lifecycle, configuration, logging and serialization mechanisms.
-- Collect network events passively; do not intercept or modify browser traffic.
-- Document browser-specific capabilities and limitations. Do not silently claim complete coverage when an event API is unavailable.
+Implement a deterministic configuration fallback mechanism when no active lifecycle binding or valid construction context is available.
 
-## 3. Network collection and navigation association
+### Requirements
 
-- Register network listeners before the first browser navigation.
-- Capture observable HTTP and HTTPS requests: documents, scripts, stylesheets, images, fonts, XHR/fetch, API calls, iframe resources, redirects and background requests.
-- Include failed and blocked requests whenever observable, even if no HTTP response is received.
-- Create a new navigation context for every explicit Selenium `get()` or `navigate().to()` and Playwright `navigate()` call, including repeated navigation to the same URL.
-- Associate requests with the active explicit navigation in the relevant browser page/window at request start. Preserve that association when response or failure events arrive later.
-- Keep redirects within the initiating navigation context and capture observable redirect destinations.
-- Requests without an identifiable navigation context must still be reported.
-- The association is a best-effort debugging aid, not an exact dependency tree. Track contexts per browser/page where supported.
+- Use ROOT as the fallback configuration scope.
+- Ensure ROOT is initialized even when TestNG execution has not started.
+- Make ROOT initialization thread-safe and idempotent.
+- Load all configuration sources applicable to ROOT.
+- Do not automatically select an active SUITE, TEST, or CLASS context.
+- Do not use legacy ThreadLocal properties as a fallback.
+- Do not silently ignore configuration initialization errors.
+- Preserve the existing constructor and field initializer support.
 
-## 4. Test lifecycle and concurrency
+### Acceptance criteria
 
-- Maintain isolated state for each test invocation, including parameterized tests and retries.
-- Support parallel execution, multiple browsers and multiple tabs without mixing data between tests.
-- Bind collection state explicitly to a unique test invocation and browser session/context, and track page/window identity where available. Asynchronous callbacks must retain the owning collection context; never resolve ownership solely from the callback thread or ThreadLocal.
-- Correlate request, response and failure events using browser-provided request identifiers scoped to their session/context. Handle redirect hops and late events without reassigning them to another invocation. Protect shared state against concurrent updates and finalize an immutable snapshot.
-- Finalize collection and generate an individual report for every invocation that reaches the collection lifecycle, including failed tests.
-- Coordinate listener cleanup and report generation with browser teardown. Mark requests still outstanding at collection end without waiting indefinitely.
-- Remove listeners and release state after completion. Reject late events after finalization; record known dropped events or cleanup failures as collection issues.
-- Keep test outcome independent of collection outcome. A failed collector must not convert a passing test into a failed test.
+- Configuration properties can be read outside TestNG execution.
+- Concurrent initialization produces a consistent ROOT configuration.
+- Multiple active suites cannot influence ROOT fallback resolution.
+- Environment-specific and XML parameters are not incorrectly inherited from unrelated execution contexts.
 
-## 5. Report location and filenames
+## Task 2 – Enforce Configuration Write Restrictions
 
-```text
-test-output/
-  url-collector/
-    individual/
-      loginTest_20261215_094512_123.json
-      searchTest_20261215_094515_456.json
-    aggregated-report.json
-```
+**Priority: Critical**
 
-- Create directories automatically under the configured test output directory.
-- Individual filenames must use `{sanitizedTestName}_{yyyyMMdd_HHmmss_SSS}.json`.
-- Add a unique suffix on collision; never overwrite a different invocation's report.
-- Assign a unique test execution identifier and a run identifier to distinguish reports from previous executions.
+Ensure that configuration modification is allowed only within a valid, writable configuration scope.
 
-## 6. Individual JSON report
+### Requirements
 
-Include test name, invocation ID, run ID, timestamp, test status, navigation contexts and unassociated requests. For every resource include its sanitized full URL and host. Include method, resource type, HTTP status and failure information when available. Distinguish HTTP error responses from network failures and requests with unknown or pending outcomes.
+- Validate all configuration modification entry points.
+- Reject write operations when no writable lifecycle scope is available.
+- Reject modifications from read-only configuration contexts.
+- Throw a descriptive exception explaining why the operation is not allowed.
+- Do not redirect write operations to legacy ThreadLocal properties.
+- Prevent accidental modification of ROOT through fallback access.
 
-### Collection status
+### Acceptance criteria
 
-Every individual report must include `collectionStatus` and `collectionIssues` (an empty array when no issues are known).
+- Reading outside lifecycle execution is supported.
+- Writing outside a valid writable scope fails explicitly.
+- Configuration remains unchanged after a rejected operation.
 
-- `COMPLETE`: supported collection started and finalized normally with no known collection gaps. This does not guarantee that every application dependency was observed.
-- `PARTIAL`: some data was collected, but known limitations, dropped events, unfinished processing or other collection issues reduced coverage.
-- `FAILED`: collection could not initialize or produce usable collected data because of an error.
-- `UNSUPPORTED`: no supported network event API is available for the selected browser/session.
+## Task 3 – Validate and Remove Legacy Configuration Paths
 
-Where possible, generate a diagnostic report even if collection fails or is unsupported. A report writing failure must be logged and reflected in the aggregate when detectable. An empty successful collection must be distinguishable from a failed or unsupported collection.
+**Priority: Critical**
 
-### Request outcome and failure classification
+Analyze all remaining dependencies on the legacy property management mechanism.
 
-- Use `RESPONSE_RECEIVED`, `NETWORK_FAILURE`, `PENDING` or `UNKNOWN` as request outcomes. An HTTP 4xx or 5xx response is still a received response; preserve the HTTP status and classify it as `HTTP_ERROR`.
-- For network failures, use `DNS_FAILURE`, `TLS_FAILURE`, `TIMEOUT`, `CONNECTION_FAILURE`, `BLOCKED`, `CANCELLED` or `UNKNOWN` when the underlying API supports that classification.
-- Preserve a sanitized browser error description when available; do not infer a specific failure type without evidence. Leave the HTTP status null when no response is available. Do not assume that any particular error proves a missing whitelist entry.
+### Requirements
 
-```json
-{
-  "testName": "loginTest",
-  "executionId": "loginTest_20261215_094512_123",
-  "runId": "run-001",
-  "timestamp": "2026-12-15T09:45:12.123+02:00",
-  "testStatus": "PASSED",
-  "collectionStatus": "COMPLETE",
-  "collectionIssues": [],
-  "navigations": [
-    {
-      "navigationId": 1,
-      "browserTechnology": "PLAYWRIGHT",
-      "url": "https://www.example.com",
-      "resources": [
-        {
-          "url": "https://www.example.com",
-          "host": "www.example.com",
-          "statusCode": 200,
-          "outcome": "RESPONSE_RECEIVED"
-        },
-        {
-          "url": "https://cdn.example.com/main.js",
-          "host": "cdn.example.com",
-          "method": "GET",
-          "statusCode": 200,
-          "outcome": "RESPONSE_RECEIVED"
-        },
-        {
-          "url": "https://api.example.com/users",
-          "host": "api.example.com",
-          "statusCode": null,
-          "outcome": "NETWORK_FAILURE",
-          "failureType": "DNS_FAILURE",
-          "failureMessage": "Name resolution failed"
-        }
-      ]
-    }
-  ],
-  "unassociatedResources": []
-}
-```
+- Identify every code path that accesses legacy ThreadLocal properties.
+- Identify legacy initialization, modification, retrieval, and cleanup operations.
+- Migrate remaining configuration consumers to the current Configuration Engine.
+- Preserve existing public APIs wherever possible.
+- Remove obsolete mechanisms after confirming they are no longer required.
 
-## 7. Aggregate JSON report
+### Acceptance criteria
 
-- Generate one aggregate after all test invocations and individual reports for the current run have finished.
-- Build the aggregate from the individual JSON files, not exclusively from in-memory state.
-- Include navigation URLs, redirect destinations, associated and unassociated resources, and failed requests.
-- Deduplicate hosts and sanitized full URLs independently. Group unique URLs by host and preserve ports in full URLs.
-- Preserve originating test names, execution identifiers, observed outcomes, HTTP status codes and failure types when available.
-- Include counts of each individual collection status and report missing or malformed reports when detectable by comparing against the expected invocation identifiers. Mark aggregate coverage as incomplete if any expected report is missing, unreadable or not COMPLETE. Do not present the aggregate as an exhaustive whitelist.
-- Normalize hostname casing; do not change case-sensitive paths or merge distinct URLs indiscriminately.
-- Produce deterministic ordering. Exclude stale reports from previous runs by default.
-- Support standalone aggregation of explicitly selected existing individual reports without rerunning tests.
-- Report unreadable or malformed input files and indicate if the aggregate is incomplete.
+- The Configuration Engine is the single source of truth.
+- No silent fallback to legacy configuration exists.
+- Configuration values are resolved consistently across all components.
 
-```json
-{
-  "summary": {
-    "totalTestInvocations": 1,
-    "collectionStatusCounts": {"COMPLETE": 1, "PARTIAL": 0, "FAILED": 0, "UNSUPPORTED": 0},
-    "incomplete": false,
-    "uniqueHosts": 3,
-    "uniqueUrls": 3
-  },
-  "hosts": [
-    {
-      "host": "api.example.com",
-      "urls": [
-        {
-          "url": "https://api.example.com/users",
-          "tests": ["loginTest"],
-          "executionIds": ["loginTest_20261215_094512_123"],
-          "outcomes": ["NETWORK_FAILURE"],
-          "failureTypes": ["DNS_FAILURE"]
-        }
-      ]
-    },
-    {
-      "host": "cdn.example.com",
-      "urls": [
-        {
-          "url": "https://cdn.example.com/main.js",
-          "tests": ["loginTest"],
-          "executionIds": ["loginTest_20261215_094512_123"],
-          "outcomes": ["RESPONSE_RECEIVED"]
-        }
-      ]
-    },
-    {
-      "host": "www.example.com",
-      "urls": [
-        {
-          "url": "https://www.example.com",
-          "tests": ["loginTest"],
-          "executionIds": ["loginTest_20261215_094512_123"],
-          "outcomes": ["RESPONSE_RECEIVED"]
-        }
-      ]
-    }
-  ]
-}
-```
+## Task 4 – Complete Explicit Override Support
 
-## 8. Configuration, security and reliability
+**Priority: High**
 
-- Provide settings to enable/disable collection, enable/disable automatic aggregation and configure the output location. Recommend disabled by default for backward compatibility; confirm with the framework owner.
-- When collection is disabled, do not register listeners or generate collection reports.
-- Do not capture request/response bodies, cookies or authorization headers.
-- Strip URL credentials and fragments; redact query parameter values by default and mask sensitive path segments (e.g. tokens, customer identifiers) using configurable rules. Preserve host, port and non-sensitive paths. Full URLs in reports mean sanitized URLs, not raw URLs.
-- Apply sanitization at ingestion before retaining report data, writing JSON or logging URLs and error messages. Apply the same sanitization rules to both adapters and standalone aggregation of existing reports. Never log raw sensitive URLs even on parsing errors. If a URL cannot be safely sanitized, retain only safely extractable host information and flag the omission. Document that distinct raw URLs may collapse to the same sanitized URL.
-- Collector/reporting failures must not change test outcomes; log failures and flag incomplete collection.
-- Reuse existing dependencies and preserve backward compatibility.
+Validate and complete the public API for PROGRAMMATIC and EXPLICIT_OVERRIDE configuration layers.
 
-## 9. Acceptance criteria
+Preserve the following configuration source priority order, from lowest to highest:
 
-Automated tests must cover both browser adapters, explicit navigations, redirects, late asynchronous responses, failed requests, multiple tabs, parallel tests, parameterized tests, retries, unique filenames, individual JSON generation, host/URL deduplication, standalone aggregation, stale-report exclusion, sanitization (including query values, sensitive paths and error messages), disabled behavior, unsupported browser sessions, collection status transitions, missing reports, HTTP versus network failure classification, and late callbacks from a completed invocation.
+| Configuration source | Priority |
+|---|---:|
+| BASE | 100 |
+| ENVIRONMENT | 200 |
+| TESTNG_XML | 300 |
+| PROGRAMMATIC | 400 |
+| JVM_SYSTEM_PROPERTIES | 500 |
+| EXPLICIT_OVERRIDE | 600 |
 
-## 10. Instructions for implementation
+### Requirements
 
-First analyze the existing codebase and identify supported network event APIs, browser and test lifecycle integration points, reusable components, concurrency risks and compatibility limitations. Propose a package structure, responsibilities, configuration defaults and implementation/test plan for review. Do not start changing code until the approach has been approved. Avoid unrelated refactoring and unnecessary dependencies.
+- Provide a public API for explicit configuration overrides if it does not already exist.
+- PROGRAMMATIC values must be overridable by JVM system properties.
+- EXPLICIT_OVERRIDE values must take precedence over JVM system properties.
+- Both layers must follow identical lifecycle scope and isolation rules.
+- Both layers must inherit according to the existing scope hierarchy.
+- Neither layer may affect unrelated execution contexts.
+- Document the intended use cases for both operations.
 
+PROGRAMMATIC represents a configuration preference that can be overridden externally.
+
+EXPLICIT_OVERRIDE represents a mandatory configuration requirement that must take precedence over externally supplied values.
+
+### Acceptance criteria
+
+- Standard programmatic configuration respects externally supplied JVM parameters.
+- Explicit overrides enforce mandatory test-specific configuration.
+- Overrides are discarded when their owning scope is destroyed.
+- Both operations respect parallel execution isolation.
+
+## Task 5 – Implement Configuration Context Propagation
+
+**Priority: High**
+
+Provide explicit propagation of configuration context to tasks executed on additional threads.
+
+Consider:
+
+- ExecutorService
+- CompletableFuture
+- Runnable
+- Callable
+- Asynchronous callbacks
+- Parallel streams
+
+### Requirements
+
+- Capture the active configuration context when wrapping a task.
+- Bind a read-only configuration context during task execution.
+- Restore the previous thread binding in a finally block.
+- Prevent configuration leakage between tasks using the same worker thread.
+- Prevent modification of configuration from propagated read-only contexts.
+- Do not use InheritableThreadLocal as the propagation mechanism.
+- Define and document snapshot semantics.
+- Define the expected behavior when the originating lifecycle scope has already closed.
+- Do not introduce implicit context propagation without an explicit architectural decision.
+
+### Acceptance criteria
+
+- Asynchronous tasks resolve the expected configuration values.
+- Reused worker threads do not retain previous configuration bindings.
+- Context cleanup occurs even when task execution fails.
+- Parallel tests cannot access each other's configuration.
+- Nested context propagation correctly restores the previous binding.
+
+## Task 6 – Define Static Configuration Access Behavior
+
+**Priority: High**
+
+Analyze configuration access from static fields and static initialization blocks.
+
+### Requirements
+
+- Ensure deterministic configuration reads when no active lifecycle binding exists.
+- Apply ROOT fallback where appropriate.
+- Document that static initialization occurs once per classloader and cannot represent invocation-specific configuration.
+- Reject configuration writes without a valid writable scope.
+- Avoid unreliable stack inspection or static initialization detection mechanisms.
+- Do not claim that environment-specific static fields are supported when their values can become stale.
+
+### Acceptance criteria
+
+- Static configuration access follows documented fallback rules.
+- Unsupported configuration usage does not silently access legacy properties.
+- The limitations of static configuration values are clearly documented.
+
+## Task 7 – Validate TestNG Lifecycle Compatibility
+
+**Priority: High**
+
+Analyze and validate configuration behavior across all supported TestNG execution scenarios.
+
+Include:
+
+- Constructors and instance field initializers
+- @Factory
+- @DataProvider
+- @BeforeSuite / @AfterSuite
+- @BeforeTest / @AfterTest
+- @BeforeClass / @AfterClass
+- @BeforeMethod / @AfterMethod
+- @Test
+- RetryAnalyzer
+- Third-party TestNG listeners
+- IExecutionListener
+- IAlterSuiteListener
+- Multiple suites and multiple XML test definitions
+
+### Requirements
+
+- Validate configuration context availability at each lifecycle stage.
+- Preserve configuration isolation.
+- Verify factory-created test instances.
+- Ensure listeners outside an active lifecycle use deterministic ROOT fallback.
+- Verify cleanup after failed or skipped configuration methods.
+- Ensure retries receive a fresh invocation context.
+- Verify compatibility with all currently supported TestNG versions.
+
+Document the expected configuration scope for each lifecycle stage.
+
+## Task 8 – Comprehensive Configuration Engine Test Coverage
+
+**Priority: Critical before merge**
+
+Perform a complete analysis of existing unit and integration tests before adding new tests.
+
+Create a coverage matrix containing:
+
+- Architectural requirement
+- Test scenario
+- Expected result
+- Existing test coverage
+- Missing coverage
+- New or updated test
+- Test execution result
+
+### Required coverage areas
+
+- All six configuration source priorities
+- Conflicts between configuration sources
+- Lifecycle scope inheritance
+- Conflicts between configuration sources at different lifecycle scopes
+- Scope isolation
+- Scope cleanup
+- ROOT fallback
+- Concurrent ROOT initialization
+- Invalid configuration writes
+- Explicit overrides
+- Constructor and field initializer access
+- Static configuration access
+- Factory-created instances
+- DataProvider invocations
+- Retry execution
+- Parallel methods
+- Parallel classes
+- Parallel XML tests
+- Parallel suites
+- Asynchronous context propagation
+- Nested context propagation
+- Thread pool reuse
+- Exception handling
+- Missing and invalid configuration
+- Repeated executions within the same JVM
+- Backward compatibility
+
+Do not rely exclusively on JaCoCo line or branch coverage. Validate the actual architectural and behavioral guarantees of the Configuration Engine.
+
+The implementation must not be considered ready for merge until all agreed configuration requirements are covered by passing tests.
+
+## Final Implementation Report
+
+After completing the tasks, provide a report containing:
+
+- Summary of implemented changes.
+- Architectural decisions.
+- Modified and removed components.
+- Public API changes.
+- Backward compatibility impact.
+- Test coverage matrix.
+- Test execution results.
+- Known limitations.
+- Remaining risks.
+
+Do not introduce unrelated refactoring or architectural changes without explicit approval.
