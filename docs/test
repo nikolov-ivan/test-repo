@@ -1,53 +1,117 @@
-# Configuration Engine – Final Pre-Merge Audit
+# Configuration Engine – Final Defect Resolution
 
-Perform an independent, read-only review of the complete branch against the baseline.
+## Objective
 
-Do not implement changes, modify tests, refactor code, or create commits.
+Resolve confirmed defects identified during the final pre-merge audit without introducing unrelated functionality or architectural complexity.
 
-## Review requirements
+## Task 1 – Construction Context Isolation (D1)
 
-1. Verify all six configuration source priorities.
-2. Verify lifecycle scope ownership, inheritance, and isolation.
-3. Verify ROOT fallback initialization and read-only guarantees.
-4. Verify APPLICATION session lifecycle and mutual exclusion.
-5. Verify PROGRAMMATIC and EXPLICIT_OVERRIDE behavior.
-6. Verify asynchronous context propagation and cleanup.
-7. Verify abnormal execution termination handling.
-8. Verify concurrency safety and atomic state transitions.
-9. Verify constructor, factory, and DataProvider configuration access.
-10. Verify backward compatibility and migration requirements.
-11. Review all modified, removed, and newly introduced tests.
-12. Confirm that no test assertions were weakened to conceal implementation defects.
-13. Verify that accepted limitations do not violate architectural guarantees.
-14. Review the complete Git diff, including staged, unstaged, and untracked files.
-15. Identify unrelated changes that should not be included in the merge.
+**Priority: High – Merge blocker**
 
-## Final validation
+Fix incorrect configuration source selection when multiple independent TestNG executions use the same Java class within the same JVM.
 
+### Requirements
+
+- Resolve construction context based on actual execution ownership, not class identity alone.
+- Verify that the selected source is responsible for instance construction on the current thread.
+- Never select a configuration source solely because it declares the requested class.
+- Never select the first registered source as an arbitrary fallback.
+- If ownership cannot be established unambiguously, fail explicitly with a descriptive exception.
+- Preserve ROOT fallback for genuinely unbound, non-lifecycle configuration access.
+- Preserve constructor, instance field initializer, and factory support.
+- Preserve read-only construction context semantics.
+- Do not introduce additional stack inspection dependencies unless strictly necessary.
+
+### Required regression tests
+
+- Two simultaneous TestNG executions using the same class and different environments.
+- Reversed configuration source registration order.
+- Concurrent instance construction.
+- Constructor configuration access.
+- Instance field initializer configuration access.
+- Factory-created instances.
+- Nested TestNG executions.
+- Ambiguous construction ownership.
+- Repeated executions within the same JVM.
+- Construction outside TestNG execution.
+- Context cleanup after failed construction.
+
+First reproduce the confirmed defect with a failing regression test. Apply the correction and verify that the same test passes without weakening its assertions.
+
+## Task 2 – Aborted Execution Resource Cleanup (D2)
+
+Analyze retained ROOT and child contexts following abnormal execution termination.
+
+- Identify retained references and their ownership.
+- Verify whether repeated aborted executions accumulate retained contexts.
+- Release resources when execution quiescence has been established.
+- Preserve existing fail-safe behavior.
+- Do not release contexts that may still be accessed by active workers.
+- Add regression tests for repeated abnormal termination within the same JVM.
+
+## Task 3 – Lazy Iterator Performance (D3)
+
+- Analyze repeated configuration source scanning.
+- Determine whether the overhead is significant.
+- Introduce optimization only if justified by measurable results.
+- Preserve snapshot semantics, source priorities, and thread safety.
+- Avoid introducing additional caching complexity without evidence.
+
+## Task 4 – XML Configuration Mutation (D4)
+
+Analyze permanent modification of XML class lists during instance tracking.
+
+- Determine whether the mutation is necessary.
+- Identify observable side effects.
+- Verify repeated execution using the same XML configuration objects.
+- Verify factory-created instances.
+- Verify compatibility with external listeners.
+- Correct unintended mutation if a reliable alternative exists.
+
+## Task 5 – Sensitive Configuration Exposure (D5)
+
+Review configuration-related exception messages, logging, and diagnostic output.
+
+- Determine whether sensitive configuration values can be exposed.
+- Use synthetic secrets in regression tests.
+- Prevent passwords, tokens, credentials, and other sensitive values from appearing in diagnostic output.
+- Preserve useful diagnostic information without exposing raw sensitive values.
+- Report whether the defect requires a separate security fix.
+
+## Task 6 – Git Working Tree Validation
+
+- Identify all untracked regression tests required by this implementation.
+- Identify staged files that are missing from the working tree.
+- Identify unrelated staged, unstaged, and committed changes.
+- Provide the exact list of files required for this feature.
+- Do not delete, restore, stage, or commit files without approval.
+- Do not modify unrelated changes.
+
+## Task 7 – Final Regression Validation
+
+- Run all affected unit and integration tests.
 - Run a clean build.
-- Compare existing failures against the baseline under equivalent execution conditions.
-- Repeat concurrency-sensitive tests at least 50 times using deterministic synchronization and bounded timeouts.
-- Report intermittent failures.
-- Verify that no configuration values or sensitive information are exposed through diagnostic messages.
+- Compare failures against the baseline.
+- Repeat concurrency-sensitive tests at least 50 times in separate JVM processes.
+- Additionally, repeat execution scenarios within the same JVM to detect retained state, registration leaks, and context contamination.
+- Include the new D1 regression tests in both validation strategies.
+- Verify compatibility with supported Java and TestNG versions.
+- Do not weaken existing test assertions.
 
-## Final report
+## Final Report
 
-Provide:
+For each defect, provide:
 
-- Architectural requirement verification matrix.
-- Remaining defects and their severity.
-- Backward compatibility assessment.
-- Test quality assessment.
-- Concurrency validation results.
-- Baseline comparison.
-- Git working tree assessment.
-- Accepted limitations.
-- Merge blockers.
+- Root cause.
+- Severity.
+- Reproduction scenario.
+- Implemented correction or justification for deferral.
+- Regression tests.
+- Validation results.
+- Remaining limitations.
 
-Conclude with one of the following:
+Conclude with a merge readiness assessment.
 
-- READY FOR MERGE
-- READY FOR MERGE WITH DOCUMENTED LIMITATIONS
-- NOT READY FOR MERGE
+Incorrect configuration context selection must not be accepted as a documented limitation.
 
-Support the conclusion with concrete evidence rather than test counts alone.
+Do not introduce unrelated refactoring, new public APIs, or architectural changes without explicit approval.
