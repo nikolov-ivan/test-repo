@@ -1,117 +1,24 @@
-# Configuration Engine – Final Defect Resolution
+Perform a complete end-user backward compatibility analysis of the current branch against master.
 
-## Objective
+Focus specifically on PropertiesManager and all publicly accessible configuration APIs.
 
-Resolve confirmed defects identified during the final pre-merge audit without introducing unrelated functionality or architectural complexity.
+For every public method, provide:
 
-## Task 1 – Construction Context Isolation (D1)
+- Existing behavior on master.
+- New behavior in the current branch.
+- Method signature changes.
+- Configuration source priority changes.
+- Exception behavior changes.
+- Lifecycle restrictions.
+- Source and binary compatibility.
+- Whether existing user code requires modification.
+- Before and after code examples.
+- Recommended migration steps.
 
-**Priority: High – Merge blocker**
+Pay particular attention to setProperty(), getProperty(), bulk property operations, constructors, static initialization, asynchronous execution, standalone applications, and TestNG listeners.
 
-Fix incorrect configuration source selection when multiple independent TestNG executions use the same Java class within the same JVM.
+Identify every behavioral breaking change, even when the public method signature remains unchanged.
 
-### Requirements
+Do not modify any code or tests.
 
-- Resolve construction context based on actual execution ownership, not class identity alone.
-- Verify that the selected source is responsible for instance construction on the current thread.
-- Never select a configuration source solely because it declares the requested class.
-- Never select the first registered source as an arbitrary fallback.
-- If ownership cannot be established unambiguously, fail explicitly with a descriptive exception.
-- Preserve ROOT fallback for genuinely unbound, non-lifecycle configuration access.
-- Preserve constructor, instance field initializer, and factory support.
-- Preserve read-only construction context semantics.
-- Do not introduce additional stack inspection dependencies unless strictly necessary.
-
-### Required regression tests
-
-- Two simultaneous TestNG executions using the same class and different environments.
-- Reversed configuration source registration order.
-- Concurrent instance construction.
-- Constructor configuration access.
-- Instance field initializer configuration access.
-- Factory-created instances.
-- Nested TestNG executions.
-- Ambiguous construction ownership.
-- Repeated executions within the same JVM.
-- Construction outside TestNG execution.
-- Context cleanup after failed construction.
-
-First reproduce the confirmed defect with a failing regression test. Apply the correction and verify that the same test passes without weakening its assertions.
-
-## Task 2 – Aborted Execution Resource Cleanup (D2)
-
-Analyze retained ROOT and child contexts following abnormal execution termination.
-
-- Identify retained references and their ownership.
-- Verify whether repeated aborted executions accumulate retained contexts.
-- Release resources when execution quiescence has been established.
-- Preserve existing fail-safe behavior.
-- Do not release contexts that may still be accessed by active workers.
-- Add regression tests for repeated abnormal termination within the same JVM.
-
-## Task 3 – Lazy Iterator Performance (D3)
-
-- Analyze repeated configuration source scanning.
-- Determine whether the overhead is significant.
-- Introduce optimization only if justified by measurable results.
-- Preserve snapshot semantics, source priorities, and thread safety.
-- Avoid introducing additional caching complexity without evidence.
-
-## Task 4 – XML Configuration Mutation (D4)
-
-Analyze permanent modification of XML class lists during instance tracking.
-
-- Determine whether the mutation is necessary.
-- Identify observable side effects.
-- Verify repeated execution using the same XML configuration objects.
-- Verify factory-created instances.
-- Verify compatibility with external listeners.
-- Correct unintended mutation if a reliable alternative exists.
-
-## Task 5 – Sensitive Configuration Exposure (D5)
-
-Review configuration-related exception messages, logging, and diagnostic output.
-
-- Determine whether sensitive configuration values can be exposed.
-- Use synthetic secrets in regression tests.
-- Prevent passwords, tokens, credentials, and other sensitive values from appearing in diagnostic output.
-- Preserve useful diagnostic information without exposing raw sensitive values.
-- Report whether the defect requires a separate security fix.
-
-## Task 6 – Git Working Tree Validation
-
-- Identify all untracked regression tests required by this implementation.
-- Identify staged files that are missing from the working tree.
-- Identify unrelated staged, unstaged, and committed changes.
-- Provide the exact list of files required for this feature.
-- Do not delete, restore, stage, or commit files without approval.
-- Do not modify unrelated changes.
-
-## Task 7 – Final Regression Validation
-
-- Run all affected unit and integration tests.
-- Run a clean build.
-- Compare failures against the baseline.
-- Repeat concurrency-sensitive tests at least 50 times in separate JVM processes.
-- Additionally, repeat execution scenarios within the same JVM to detect retained state, registration leaks, and context contamination.
-- Include the new D1 regression tests in both validation strategies.
-- Verify compatibility with supported Java and TestNG versions.
-- Do not weaken existing test assertions.
-
-## Final Report
-
-For each defect, provide:
-
-- Root cause.
-- Severity.
-- Reproduction scenario.
-- Implemented correction or justification for deferral.
-- Regression tests.
-- Validation results.
-- Remaining limitations.
-
-Conclude with a merge readiness assessment.
-
-Incorrect configuration context selection must not be accepted as a documented limitation.
-
-Do not introduce unrelated refactoring, new public APIs, or architectural changes without explicit approval.
+Produce a user-facing migration guide and release notes. Do not include internal implementation details unless they are necessary for migration.
