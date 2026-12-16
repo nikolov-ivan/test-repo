@@ -1,15 +1,53 @@
-Prefer deterministic execution cleanup over stack-based liveness detection.
+# Configuration Engine – Final Pre-Merge Audit
 
-- Investigate whether a reliable TestNG lifecycle hook can guarantee cleanup after abnormal execution termination.
-- For programmatically managed executions, guarantee registration cleanup through a try-finally mechanism.
-- Make registration cleanup idempotent and thread-safe.
-- Do not release an execution registration solely because the owner thread is dead or no longer contains a TestNG.run() stack frame.
-- Ensure no active worker threads or lifecycle contexts are affected by recovery.
-- Preserve APPLICATION and TestNG mutual exclusion.
-- Preserve the restrictions on reset() during active execution.
-- If reliable automatic recovery is impossible for externally managed executions, fail safely and document the limitation.
-- Do not introduce a public recovery API without approval.
+Perform an independent, read-only review of the complete branch against the baseline.
 
-Add regression tests for abnormal termination, failing listeners, dependency validation failures, parallel execution, nested execution, repeated execution, and concurrent APPLICATION startup.
+Do not implement changes, modify tests, refactor code, or create commits.
 
-Report the proposed solution before implementing architectural changes.
+## Review requirements
+
+1. Verify all six configuration source priorities.
+2. Verify lifecycle scope ownership, inheritance, and isolation.
+3. Verify ROOT fallback initialization and read-only guarantees.
+4. Verify APPLICATION session lifecycle and mutual exclusion.
+5. Verify PROGRAMMATIC and EXPLICIT_OVERRIDE behavior.
+6. Verify asynchronous context propagation and cleanup.
+7. Verify abnormal execution termination handling.
+8. Verify concurrency safety and atomic state transitions.
+9. Verify constructor, factory, and DataProvider configuration access.
+10. Verify backward compatibility and migration requirements.
+11. Review all modified, removed, and newly introduced tests.
+12. Confirm that no test assertions were weakened to conceal implementation defects.
+13. Verify that accepted limitations do not violate architectural guarantees.
+14. Review the complete Git diff, including staged, unstaged, and untracked files.
+15. Identify unrelated changes that should not be included in the merge.
+
+## Final validation
+
+- Run a clean build.
+- Compare existing failures against the baseline under equivalent execution conditions.
+- Repeat concurrency-sensitive tests at least 50 times using deterministic synchronization and bounded timeouts.
+- Report intermittent failures.
+- Verify that no configuration values or sensitive information are exposed through diagnostic messages.
+
+## Final report
+
+Provide:
+
+- Architectural requirement verification matrix.
+- Remaining defects and their severity.
+- Backward compatibility assessment.
+- Test quality assessment.
+- Concurrency validation results.
+- Baseline comparison.
+- Git working tree assessment.
+- Accepted limitations.
+- Merge blockers.
+
+Conclude with one of the following:
+
+- READY FOR MERGE
+- READY FOR MERGE WITH DOCUMENTED LIMITATIONS
+- NOT READY FOR MERGE
+
+Support the conclusion with concrete evidence rather than test counts alone.
